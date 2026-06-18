@@ -1,0 +1,15 @@
+﻿  GUIButton.cpp
+  GUIControl.cpp
+  GUIEdit.cpp
+  GUILabel.cpp
+  IPAddress.cpp
+  main.cpp
+  MainWindow.cpp
+  NetworkScanner.cpp
+  Создание кода
+  Previous IPDB not found, fall back to full compilation.
+  All 548 functions were compiled because no usable IPDB/IOBJ from previous compilation was found.
+  Создание кода завершено
+  IPScanner.vcxproj -> C:\C++\Projects\IPScanner\Release\IPScanner.exe
+  "pwsh.exe" не является внутренней или внешней
+  командой, исполняемой программой или пакетным файлом.

@@ -1,0 +1,53 @@
+{
+  "Version": 1,
+  "WorkspaceRootPath": "E:\\C\u002B\u002B\\IPScanner\\IPScanner\\",
+  "Documents": [
+    {
+      "AbsoluteMoniker": "D:0:0:{4BB02FD6-CDE9-4C52-A4D8-B98E030C082D}|IPScanner.vcxproj|E:\\C\u002B\u002B\\IPScanner\\IPScanner\\NetworkScanner.cpp||{D0E1A5C6-B359-4E41-9B60-3365922C2A22}",
+      "RelativeMoniker": "D:0:0:{4BB02FD6-CDE9-4C52-A4D8-B98E030C082D}|IPScanner.vcxproj|solutionrelative:NetworkScanner.cpp||{D0E1A5C6-B359-4E41-9B60-3365922C2A22}"
+    },
+    {
+      "AbsoluteMoniker": "D:0:0:{4BB02FD6-CDE9-4C52-A4D8-B98E030C082D}|IPScanner.vcxproj|E:\\C\u002B\u002B\\IPScanner\\IPScanner\\main.cpp||{D0E1A5C6-B359-4E41-9B60-3365922C2A22}",
+      "RelativeMoniker": "D:0:0:{4BB02FD6-CDE9-4C52-A4D8-B98E030C082D}|IPScanner.vcxproj|solutionrelative:main.cpp||{D0E1A5C6-B359-4E41-9B60-3365922C2A22}"
+    }
+  ],
+  "DocumentGroupContainers": [
+    {
+      "Orientation": 0,
+      "VerticalTabListWidth": 256,
+      "DocumentGroups": [
+        {
+          "DockedWidth": 200,
+          "SelectedChildIndex": 0,
+          "Children": [
+            {
+              "$type": "Document",
+              "DocumentIndex": 0,
+              "Title": "NetworkScanner.cpp",
+              "DocumentMoniker": "E:\\C\u002B\u002B\\IPScanner\\IPScanner\\NetworkScanner.cpp",
+              "RelativeDocumentMoniker": "NetworkScanner.cpp",
+              "ToolTip": "E:\\C\u002B\u002B\\IPScanner\\IPScanner\\NetworkScanner.cpp",
+              "RelativeToolTip": "NetworkScanner.cpp",
+              "ViewState": "AgIAAAAAAAAAAAAAAAAAAE4AAAAOAAAAAAAAAA==",
+              "Icon": "ae27a6b0-e345-4288-96df-5eaf394ee369.000677|",
+              "WhenOpened": "2026-06-18T11:12:35.094Z",
+              "EditorCaption": ""
+            },
+            {
+              "$type": "Document",
+              "DocumentIndex": 1,
+              "Title": "main.cpp",
+              "DocumentMoniker": "E:\\C\u002B\u002B\\IPScanner\\IPScanner\\main.cpp",
+              "RelativeDocumentMoniker": "main.cpp",
+              "ToolTip": "E:\\C\u002B\u002B\\IPScanner\\IPScanner\\main.cpp",
+              "RelativeToolTip": "main.cpp",
+              "ViewState": "AgIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+              "Icon": "ae27a6b0-e345-4288-96df-5eaf394ee369.000677|",
+              "WhenOpened": "2026-06-18T10:12:57.406Z"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

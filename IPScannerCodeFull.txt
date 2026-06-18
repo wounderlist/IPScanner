@@ -1,0 +1,784 @@
+//Настройка свойств проекта :
+//Правой кнопкой на проекте в Solution Explorer → Properties
+//
+//Настройте следующие параметры :
+//
+//Configuration Properties → C / C++ → General :
+//Additional Include Directories : (оставьте пустым или добавьте пути к Windows SDK)
+//
+//Configuration Properties → C / C++ → Preprocessor :
+//Preprocessor Definitions : Добавьте WIN32_LEAN_AND_MEAN;
+//
+//Configuration Properties → Linker → Input :
+//Additional Dependencies : Добавьте iphlpapi.lib;ws2_32.lib;
+
+#define _CRT_SECURE_NO_WARNINGS
+#define _WINSOCK_DEPRECATED_NO_WARNINGS
+
+#include <windows.h>
+#include <commctrl.h>
+#include <iostream>
+#include <vector>
+#include <string>
+#include <sstream>
+#include <algorithm>
+#include <map>
+#include <thread>
+#include <mutex>
+#include <winsock2.h>
+#include <iphlpapi.h>
+#include <icmpapi.h>
+#include <ws2tcpip.h>
+
+#pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "comctl32.lib")
+
+// Глобальные переменные
+HINSTANCE g_hInst;
+HWND g_hMainWnd;
+HWND g_hListView;
+HWND g_hStatusBar;
+std::mutex g_listViewMutex;
+bool g_scanning = false;
+int g_totalScanned = 0;
+int g_activeFound = 0;
+
+// Цвета интерфейса
+#define COLOR_BG RGB(240, 240, 240)
+#define COLOR_EDIT RGB(255, 255, 255)
+#define COLOR_TEXT RGB(50, 50, 50)
+#define COLOR_ALIVE RGB(0, 128, 0)      // Зеленый для живых
+#define COLOR_DEAD RGB(255, 0, 0)        // Красный для мертвых
+#define COLOR_NOT_AVAILABLE RGB(128, 128, 128) // Серый для недоступных
+
+// Базовый класс для GUI элементов
+class GUIControl {
+protected:
+    HWND m_hWnd;
+    int m_x, m_y, m_width, m_height;
+
+public:
+    GUIControl() : m_hWnd(NULL), m_x(0), m_y(0), m_width(0), m_height(0) {}
+    virtual ~GUIControl() {}
+
+    virtual void Create(HWND parent, HINSTANCE hInst) = 0;
+    HWND GetHandle() { return m_hWnd; }
+
+    void SetText(const std::string& text) {
+        SetWindowTextA(m_hWnd, text.c_str());
+    }
+
+    std::string GetTextA() {
+        char buffer[256];
+        GetWindowTextA(m_hWnd, buffer, 256);
+        return std::string(buffer);
+    }
+
+    void Enable(bool enable) { EnableWindow(m_hWnd, enable); }
+    void Show(bool show) { ShowWindow(m_hWnd, show ? SW_SHOW : SW_HIDE); }
+};
+
+// Класс кнопки
+class GUIButton : public GUIControl {
+    int m_id;
+    std::string m_text;
+public:
+    GUIButton(int x, int y, int w, int h, const std::string& text, int id)
+        : m_id(id), m_text(text) {
+        m_x = x; m_y = y; m_width = w; m_height = h;
+    }
+
+    void Create(HWND parent, HINSTANCE hInst) override {
+        m_hWnd = CreateWindowA("BUTTON", m_text.c_str(),
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            m_x, m_y, m_width, m_height,
+            parent, (HMENU)(INT_PTR)m_id, hInst, NULL);
+    }
+};
+
+// Класс текстового поля
+class GUIEdit : public GUIControl {
+    int m_id;
+    bool m_readOnly;
+    std::string m_text;
+public:
+    GUIEdit(int x, int y, int w, int h, const std::string& text, int id, bool readOnly = false)
+        : m_id(id), m_readOnly(readOnly), m_text(text) {
+        m_x = x; m_y = y; m_width = w; m_height = h;
+    }
+
+    void Create(HWND parent, HINSTANCE hInst) override {
+        DWORD style = WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL;
+        if (m_readOnly) style |= ES_READONLY;
+        m_hWnd = CreateWindowA("EDIT", m_text.c_str(), style,
+            m_x, m_y, m_width, m_height,
+            parent, (HMENU)(INT_PTR)m_id, hInst, NULL);
+    }
+};
+
+// Класс метки
+class GUILabel : public GUIControl {
+    std::string m_text;
+public:
+    GUILabel(int x, int y, int w, int h, const std::string& text) : m_text(text) {
+        m_x = x; m_y = y; m_width = w; m_height = h;
+    }
+
+    void Create(HWND parent, HINSTANCE hInst) override {
+        m_hWnd = CreateWindowA("STATIC", m_text.c_str(),
+            WS_CHILD | WS_VISIBLE | SS_LEFT,
+            m_x, m_y, m_width, m_height,
+            parent, NULL, hInst, NULL);
+    }
+};
+
+// Класс для работы с IP адресами
+class IPAddress {
+private:
+    std::vector<int> octets;
+
+public:
+    IPAddress() : octets(4, 0) {}
+
+    IPAddress(const std::vector<int>& oct) : octets(oct) {}
+
+    bool parse(const std::string& ip_str) {
+        std::vector<int> temp;
+        std::stringstream ss(ip_str);
+        std::string octet;
+
+        while (std::getline(ss, octet, '.')) {
+            try {
+                int val = std::stoi(octet);
+                if (temp.size() < 3) {
+                    if (val < 0 || val > 255) return false;
+                }
+                else {
+                    if (val < 1 || val > 254) return false;
+                }
+                temp.push_back(val);
+            }
+            catch (...) {
+                return false;
+            }
+        }
+
+        if (temp.size() != 4) return false;
+        octets = temp;
+        return true;
+    }
+
+    std::string toString() const {
+        std::stringstream ss;
+        for (size_t i = 0; i < octets.size(); i++) {
+            if (i > 0) ss << ".";
+            ss << octets[i];
+        }
+        return ss.str();
+    }
+
+    const std::vector<int>& getOctets() const { return octets; }
+
+    IPAddress operator+(int offset) const {
+        IPAddress result = *this;
+        int total = octets[3] + offset;
+        if (total > 254) result.octets[3] = 254;
+        else if (total < 1) result.octets[3] = 1;
+        else result.octets[3] = total;
+        return result;
+    }
+
+    IPAddress operator-(int offset) const {
+        IPAddress result = *this;
+        int total = octets[3] - offset;
+        if (total < 1) result.octets[3] = 1;
+        else if (total > 254) result.octets[3] = 254;
+        else result.octets[3] = total;
+        return result;
+    }
+
+    bool operator<(const IPAddress& other) const {
+        for (int i = 0; i < 4; i++) {
+            if (octets[i] != other.octets[i])
+                return octets[i] < other.octets[i];
+        }
+        return false;
+    }
+
+    bool operator==(const IPAddress& other) const {
+        for (int i = 0; i < 4; i++) {
+            if (octets[i] != other.octets[i])
+                return false;
+        }
+        return true;
+    }
+
+    IPAddress& operator++() {
+        for (int i = 3; i >= 0; i--) {
+            if (i == 3) {
+                if (octets[i] < 254) { octets[i]++; break; }
+                else { octets[i] = 1; }
+            }
+            else {
+                if (octets[i] < 255) { octets[i]++; break; }
+                else { octets[i] = 0; }
+            }
+        }
+        return *this;
+    }
+
+    bool operator<=(const IPAddress& other) const {
+        return !(other < *this);
+    }
+
+    // Проверка валидности диапазона
+    bool isValidRange() const {
+        for (int octet : octets) {
+            if (octet < 0 || octet > 255) return false;
+        }
+        return octets[3] >= 1 && octets[3] <= 254;
+    }
+};
+
+// Класс NetworkScanner
+class NetworkScanner {
+private:
+    std::string my_ip;
+    const unsigned char netbiosRequest[50] = {
+        0x80, 0x94, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x20, 0x43, 0x4b, 0x41,
+        0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+        0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+        0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+        0x41, 0x41, 0x41, 0x41, 0x41, 0x00, 0x00, 0x21,
+        0x00, 0x01
+    };
+
+    std::string get_name_via_dns(const std::string& ip_address) {
+        struct sockaddr_in sa;
+        sa.sin_family = AF_INET;
+        if (inet_pton(AF_INET, ip_address.c_str(), &sa.sin_addr) != 1) return "";
+        char hostname[NI_MAXHOST];
+        if (getnameinfo((struct sockaddr*)&sa, sizeof(sa), hostname, sizeof(hostname),
+            NULL, 0, NI_NAMEREQD) == 0) {
+            return std::string(hostname);
+        }
+        return "";
+    }
+
+    std::string get_name_via_netbios(const std::string& ip_address) {
+        SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (sock == INVALID_SOCKET) return "";
+        int timeout = 3000;
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (char*)&timeout, sizeof(timeout));
+        struct sockaddr_in addr;
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(137);
+        addr.sin_addr.s_addr = inet_addr(ip_address.c_str());
+        if (sendto(sock, (const char*)netbiosRequest, sizeof(netbiosRequest), 0,
+            (struct sockaddr*)&addr, sizeof(addr)) == SOCKET_ERROR) {
+            closesocket(sock);
+            return "";
+        }
+        char buffer[1024];
+        struct sockaddr_in fromAddr;
+        int fromLen = sizeof(fromAddr);
+        int bytesReceived = recvfrom(sock, buffer, sizeof(buffer), 0,
+            (struct sockaddr*)&fromAddr, &fromLen);
+        closesocket(sock);
+        if (bytesReceived < 90) return "";
+        unsigned char nameCount = (unsigned char)buffer[56];
+        if (nameCount > 20) nameCount = 20;
+        for (int i = 0; i < nameCount; i++) {
+            int nameOffset = 57 + (i * 18);
+            unsigned char flags2 = buffer[nameOffset + 16];
+            if ((flags2 & 0x80) == 0) {
+                char name[17] = { 0 };
+                memcpy(name, &buffer[nameOffset], 15);
+                std::string computerName(name);
+                computerName.erase(computerName.find_last_not_of(" \0") + 1);
+                if (!computerName.empty()) return computerName;
+            }
+        }
+        return "";
+    }
+
+    std::string get_computer_name_by_ip(const std::string& ip_address) {
+        std::string name = get_name_via_dns(ip_address);
+        if (!name.empty()) return name;
+        name = get_name_via_netbios(ip_address);
+        if (!name.empty()) return name;
+        return "Not available";
+    }
+
+    bool ping_host(const std::string& ip_address) {
+        HANDLE hIcmpFile = IcmpCreateFile();
+        if (hIcmpFile == INVALID_HANDLE_VALUE) return false;
+        unsigned long ip = inet_addr(ip_address.c_str());
+        if (ip == INADDR_NONE) {
+            IcmpCloseHandle(hIcmpFile);
+            return false;
+        }
+        char SendData[] = "Test";
+        DWORD ReplySize = sizeof(ICMP_ECHO_REPLY) + sizeof(SendData);
+        char* ReplyBuffer = new char[ReplySize];
+        DWORD result = IcmpSendEcho(
+            hIcmpFile, ip, SendData, sizeof(SendData),
+            NULL, ReplyBuffer, ReplySize, 1000
+        );
+        delete[] ReplyBuffer;
+        IcmpCloseHandle(hIcmpFile);
+        return result > 0;
+    }
+
+public:
+    NetworkScanner() {
+        WSADATA wsaData;
+        WSAStartup(MAKEWORD(2, 2), &wsaData);
+        my_ip = get_my_ip();
+    }
+
+    ~NetworkScanner() {
+        WSACleanup();
+    }
+
+    std::string get_my_ip() {
+        char hostname[256];
+        if (gethostname(hostname, sizeof(hostname)) == 0) {
+            struct addrinfo hints, * info = NULL;
+            memset(&hints, 0, sizeof(hints));
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            if (getaddrinfo(hostname, NULL, &hints, &info) == 0 && info != NULL) {
+                struct sockaddr_in* addr = (struct sockaddr_in*)info->ai_addr;
+                char ip[INET_ADDRSTRLEN];
+                inet_ntop(AF_INET, &(addr->sin_addr), ip, INET_ADDRSTRLEN);
+                freeaddrinfo(info);
+                return std::string(ip);
+            }
+            if (info) freeaddrinfo(info);
+        }
+        return "127.0.0.1";
+    }
+
+    bool validate_ip_range(const std::string& startip, const std::string& endip, std::string& errorMsg) {
+        IPAddress startAddr, endAddr;
+
+        if (!startAddr.parse(startip)) {
+            errorMsg = "Invalid start IP address format.\nFirst three octets: 0-255, Last octet: 1-254";
+            return false;
+        }
+
+        if (!endAddr.parse(endip)) {
+            errorMsg = "Invalid end IP address format.\nFirst three octets: 0-255, Last octet: 1-254";
+            return false;
+        }
+
+        // Проверяем, что начальный IP меньше конечного
+        if (!(startAddr < endAddr) && !(startAddr == endAddr)) {
+            errorMsg = "Start IP must be less than or equal to End IP";
+            return false;
+        }
+
+        return true;
+    }
+
+    bool validate_range_value(int range, std::string& errorMsg) {
+        if (range <= 0) {
+            errorMsg = "Range must be greater than 0";
+            return false;
+        }
+        if (range > 255) {
+            errorMsg = "Range must be less than or equal to 255";
+            return false;
+        }
+        return true;
+    }
+
+    void scan_around_ip(HWND hListView, const std::string& ip, int range = 30, HWND hStatus = NULL) {
+        IPAddress center;
+        if (!center.parse(ip)) return;
+
+        IPAddress startIP = center - range;
+        IPAddress endIP = center + range;
+        scan_range(hListView, startIP.toString(), endIP.toString(), hStatus);
+    }
+
+    void scan_range(HWND hListView, const std::string& startip, const std::string& endip, HWND hStatus = NULL) {
+        IPAddress startAddr, endAddr;
+        if (!startAddr.parse(startip) || !endAddr.parse(endip)) return;
+
+        g_totalScanned = 0;
+        g_activeFound = 0;
+
+        for (IPAddress current = startAddr; current <= endAddr; ++current) {
+            if (!g_scanning) break;
+            std::string ipStr = current.toString();
+
+            // Обновляем статус
+            if (hStatus) {
+                std::string status = "Scanning: " + ipStr + "...";
+                SendMessageA(hStatus, SB_SETTEXT, 0, (LPARAM)status.c_str());
+            }
+
+            bool isAlive = false;
+            std::string computerName = "Not available";
+
+            if (ping_host(ipStr)) {
+                isAlive = true;
+                computerName = get_computer_name_by_ip(ipStr);
+                g_activeFound++;
+            }
+            g_totalScanned++;
+
+            // Добавляем результат в ListView
+            AddToListView(hListView, ipStr, computerName, isAlive);
+        }
+
+        if (hStatus) {
+            std::string status = "Scan complete. Found " + std::to_string(g_activeFound) + " active host(s) out of " + std::to_string(g_totalScanned);
+            SendMessageA(hStatus, SB_SETTEXT, 0, (LPARAM)status.c_str());
+        }
+        g_scanning = false;
+    }
+
+private:
+    void AddToListView(HWND hListView, const std::string& ip, const std::string& name, bool isAlive) {
+        std::lock_guard<std::mutex> lock(g_listViewMutex);
+
+        LVITEMA lvi = { 0 };
+        lvi.mask = LVIF_TEXT;
+
+        std::string status = isAlive ? "Alive" : "Dead";
+
+        int index = ListView_GetItemCount(hListView);
+
+        lvi.iItem = index;
+        lvi.pszText = (LPSTR)ip.c_str();
+        ListView_InsertItem(hListView, &lvi);
+
+        ListView_SetItemText(hListView, index, 1, (LPSTR)name.c_str());
+        ListView_SetItemText(hListView, index, 2, (LPSTR)status.c_str());
+
+        // Устанавливаем цвет строки
+        if (isAlive) {
+            ListView_SetItemTextColor(hListView, index, COLOR_ALIVE);
+        }
+        else {
+            ListView_SetItemTextColor(hListView, index, COLOR_DEAD);
+        }
+
+        ListView_EnsureVisible(hListView, index, FALSE);
+    }
+
+    void ListView_SetItemTextColor(HWND hListView, int itemIndex, COLORREF color) {
+        // Сохраняем цвет для использования в custom draw
+        LVITEMA lvi = { 0 };
+        lvi.iItem = itemIndex;
+        lvi.mask = LVIF_PARAM;
+        lvi.lParam = (LPARAM)color;
+        ListView_SetItem(hListView, &lvi);
+    }
+};
+
+// Глобальный объект сканера
+NetworkScanner* g_scanner = nullptr;
+std::thread* g_scanThread = nullptr;
+
+// Обработчик custom draw для ListView
+LRESULT CALLBACK ListViewProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam,
+    UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
+    switch (msg) {
+    case WM_NOTIFY: {
+        LPNMHDR pnmh = (LPNMHDR)lParam;
+        if (pnmh->code == NM_CUSTOMDRAW) {
+            LPNMLVCUSTOMDRAW lplvcd = (LPNMLVCUSTOMDRAW)lParam;
+
+            switch (lplvcd->nmcd.dwDrawStage) {
+            case CDDS_PREPAINT:
+                return CDRF_NOTIFYITEMDRAW;
+
+            case CDDS_ITEMPREPAINT: {
+                // Получаем цвет из lParam элемента
+                LVITEMA lvi = { 0 };
+                lvi.iItem = (int)lplvcd->nmcd.dwItemSpec;
+                lvi.mask = LVIF_PARAM;
+                if (ListView_GetItem(hWnd, &lvi)) {
+                    COLORREF itemColor = (COLORREF)lvi.lParam;
+                    if (itemColor != 0) {
+                        lplvcd->clrText = itemColor;
+                    }
+                }
+                return CDRF_NEWFONT;
+            }
+            }
+        }
+        break;
+    }
+    }
+    return DefSubclassProc(hWnd, msg, wParam, lParam);
+}
+
+// Создание ListView с колонками
+HWND CreateListView(HWND parent, HINSTANCE hInst) {
+    HWND hListView = CreateWindowA(WC_LISTVIEWA, "",
+        WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SINGLESEL,
+        10, 100, 560, 300, parent, NULL, hInst, NULL);
+
+    ListView_SetExtendedListViewStyle(hListView, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+
+    LVCOLUMNA lvc = { 0 };
+    lvc.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+
+    lvc.pszText = (LPSTR)"IP Address";
+    lvc.cx = 150;
+    ListView_InsertColumn(hListView, 0, &lvc);
+
+    lvc.pszText = (LPSTR)"Computer Name";
+    lvc.cx = 250;
+    ListView_InsertColumn(hListView, 1, &lvc);
+
+    lvc.pszText = (LPSTR)"Status";
+    lvc.cx = 130;
+    ListView_InsertColumn(hListView, 2, &lvc);
+
+    // Устанавливаем subclass для обработки custom draw
+    SetWindowSubclass(hListView, ListViewProc, 0, 0);
+
+    return hListView;
+}
+
+// Функция сканирования в отдельном потоке
+void ScanThread(HWND hListView, const std::string& startIP, const std::string& endIP, int range, HWND hStatus) {
+    if (range > 0) {
+        g_scanner->scan_around_ip(hListView, startIP, range, hStatus);
+    }
+    else {
+        g_scanner->scan_range(hListView, startIP, endIP, hStatus);
+    }
+    PostMessage(g_hMainWnd, WM_USER + 1, 0, 0);
+}
+
+// Оконная процедура
+LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    static GUIEdit* editStartIP;
+    static GUIEdit* editEndIP;
+    static GUIEdit* editRange;
+    static GUIButton* btnScanRange;
+    static GUIButton* btnScanAround;
+    static GUIButton* btnStop;
+
+    switch (msg) {
+    case WM_CREATE: {
+        g_hMainWnd = hWnd;
+
+        // Инициализация сканера
+        g_scanner = new NetworkScanner();
+        std::string myIP = g_scanner->get_my_ip();
+
+        // Создаем метку с IP
+        GUILabel* lblMyIP = new GUILabel(10, 10, 300, 20, "My IP: " + myIP);
+        lblMyIP->Create(hWnd, g_hInst);
+
+        // Создаем элементы управления
+        GUILabel* lblStartIP = new GUILabel(10, 40, 80, 20, "Start IP:");
+        lblStartIP->Create(hWnd, g_hInst);
+
+        editStartIP = new GUIEdit(90, 38, 140, 22, "", 101);
+        editStartIP->Create(hWnd, g_hInst);
+
+        GUILabel* lblEndIP = new GUILabel(240, 40, 60, 20, "End IP:");
+        lblEndIP->Create(hWnd, g_hInst);
+
+        editEndIP = new GUIEdit(300, 38, 140, 22, "", 102);
+        editEndIP->Create(hWnd, g_hInst);
+
+        GUILabel* lblRange = new GUILabel(450, 40, 50, 20, "Range:");
+        lblRange->Create(hWnd, g_hInst);
+
+        editRange = new GUIEdit(500, 38, 60, 22, "30", 103);
+        editRange->Create(hWnd, g_hInst);
+
+        btnScanRange = new GUIButton(10, 70, 120, 25, "Scan Range", 201);
+        btnScanRange->Create(hWnd, g_hInst);
+
+        btnScanAround = new GUIButton(140, 70, 120, 25, "Scan Around Me", 202);
+        btnScanAround->Create(hWnd, g_hInst);
+
+        btnStop = new GUIButton(270, 70, 100, 25, "Stop", 203);
+        btnStop->Create(hWnd, g_hInst);
+        btnStop->Enable(false);
+
+        // Создаем ListView
+        g_hListView = CreateListView(hWnd, g_hInst);
+
+        // Создаем StatusBar
+        g_hStatusBar = CreateWindowA(STATUSCLASSNAMEA, "Ready",
+            WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
+            0, 0, 0, 0, hWnd, NULL, g_hInst, NULL);
+
+        return 0;
+    }
+
+    case WM_COMMAND: {
+        switch (LOWORD(wParam)) {
+        case 201: { // Scan Range
+            if (g_scanning) break;
+
+            std::string sStartIP = editStartIP->GetTextA();
+            std::string sEndIP = editEndIP->GetTextA();
+
+            if (sStartIP.empty() || sEndIP.empty()) {
+                MessageBoxA(hWnd, "Please enter start and end IP addresses", "Error", MB_OK | MB_ICONERROR);
+                break;
+            }
+
+            // Проверяем валидность IP адресов
+            std::string errorMsg;
+            if (!g_scanner->validate_ip_range(sStartIP, sEndIP, errorMsg)) {
+                MessageBoxA(hWnd, errorMsg.c_str(), "Invalid IP Range", MB_OK | MB_ICONERROR);
+                break;
+            }
+
+            // Очищаем список
+            ListView_DeleteAllItems(g_hListView);
+
+            g_scanning = true;
+            btnScanRange->Enable(false);
+            btnScanAround->Enable(false);
+            btnStop->Enable(true);
+
+            g_scanThread = new std::thread(ScanThread, g_hListView, sStartIP, sEndIP, 0, g_hStatusBar);
+            g_scanThread->detach();
+            break;
+        }
+
+        case 202: { // Scan Around Me
+            if (g_scanning) break;
+
+            std::string myIP = g_scanner->get_my_ip();
+
+            std::string rangeStr = editRange->GetTextA();
+            int iRange = atoi(rangeStr.c_str());
+
+            // Проверяем валидность range
+            std::string errorMsg;
+            if (!g_scanner->validate_range_value(iRange, errorMsg)) {
+                MessageBoxA(hWnd, errorMsg.c_str(), "Invalid Range", MB_OK | MB_ICONERROR);
+                break;
+            }
+
+            // Очищаем список
+            ListView_DeleteAllItems(g_hListView);
+
+            g_scanning = true;
+            btnScanRange->Enable(false);
+            btnScanAround->Enable(false);
+            btnStop->Enable(true);
+
+            g_scanThread = new std::thread(ScanThread, g_hListView, myIP, "", iRange, g_hStatusBar);
+            g_scanThread->detach();
+            break;
+        }
+
+        case 203: { // Stop
+            g_scanning = false;
+            break;
+        }
+        }
+        return 0;
+    }
+
+    case WM_USER + 1: { // Сканирование завершено
+        g_scanning = false;
+        btnScanRange->Enable(true);
+        btnScanAround->Enable(true);
+        btnStop->Enable(false);
+        return 0;
+    }
+
+    case WM_SIZE: {
+        RECT rc;
+        GetClientRect(hWnd, &rc);
+
+        // Изменяем размер ListView
+        if (g_hListView) {
+            SetWindowPos(g_hListView, NULL, 10, 100, rc.right - 20, rc.bottom - 130, SWP_NOZORDER);
+        }
+
+        // Изменяем размер StatusBar
+        if (g_hStatusBar) {
+            SendMessage(g_hStatusBar, WM_SIZE, 0, 0);
+        }
+        return 0;
+    }
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT: {
+        HDC hdc = (HDC)wParam;
+        SetBkColor(hdc, COLOR_BG);
+        SetTextColor(hdc, COLOR_TEXT);
+        return (LRESULT)GetStockObject(DC_BRUSH);
+    }
+
+    case WM_DESTROY: {
+        g_scanning = false;
+        if (g_scanner) delete g_scanner;
+        PostQuitMessage(0);
+        return 0;
+    }
+    }
+    return DefWindowProc(hWnd, msg, wParam, lParam);
+}
+
+// Точка входа
+int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
+    g_hInst = hInstance;
+
+    // Инициализация Common Controls
+    INITCOMMONCONTROLSEX icc;
+    icc.dwSize = sizeof(INITCOMMONCONTROLSEX);
+    icc.dwICC = ICC_WIN95_CLASSES;
+    InitCommonControlsEx(&icc);
+
+    // Регистрация класса окна
+    WNDCLASSA wc = { 0 };
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInstance;
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = "NetworkScannerClass";
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+
+    if (!RegisterClassA(&wc)) {
+        MessageBoxA(NULL, "Window Registration Failed!", "Error", MB_ICONERROR);
+        return 0;
+    }
+
+    // Создание главного окна
+    HWND hWnd = CreateWindowA(
+        "NetworkScannerClass",
+        "Network Scanner",
+        WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX & ~WS_THICKFRAME,
+        CW_USEDEFAULT, CW_USEDEFAULT, 600, 500,
+        NULL, NULL, hInstance, NULL
+    );
+
+    if (!hWnd) {
+        MessageBoxA(NULL, "Window Creation Failed!", "Error", MB_ICONERROR);
+        return 0;
+    }
+
+    ShowWindow(hWnd, nCmdShow);
+    UpdateWindow(hWnd);
+
+    // Цикл сообщений
+    MSG msg;
+    while (GetMessage(&msg, NULL, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+
+    return (int)msg.wParam;
+}
